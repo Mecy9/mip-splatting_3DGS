@@ -12,3 +12,6 @@ multi-scale
 benchmark*
 debug*
 fused
+# 大文件：视频和训练结果
+3D点云视频/
+training_*.txt
