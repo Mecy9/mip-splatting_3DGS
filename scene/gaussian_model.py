@@ -56,6 +56,7 @@ class GaussianModel:
         self.optimizer = None
         self.percent_dense = 0
         self.spatial_lr_scale = 0
+        self.filter_3D = None
         self.setup_functions()
 
     def capture(self):
@@ -99,6 +100,8 @@ class GaussianModel:
     @property
     def get_scaling_with_3D_filter(self):
         scales = self.get_scaling
+        if self.filter_3D is None:
+            return scales
         
         scales = torch.square(scales) + torch.square(self.filter_3D)
         scales = torch.sqrt(scales)
@@ -126,15 +129,22 @@ class GaussianModel:
     def get_opacity_with_3D_filter(self):
         opacity = self.opacity_activation(self._opacity)
         # apply 3D filter
+        if self.filter_3D is None:
+            return opacity
+        
         scales = self.get_scaling
         
         scales_square = torch.square(scales)
-        det1 = scales_square.prod(dim=1)
+        # Use manual multiplication instead of prod to avoid JIT compilation issues
+        det1 = scales_square[:, 0] * scales_square[:, 1] * scales_square[:, 2]
         
-        scales_after_square = scales_square + torch.square(self.filter_3D) 
-        det2 = scales_after_square.prod(dim=1) 
-        coef = torch.sqrt(det1 / det2)
-        return opacity * coef[..., None]
+        # filter_3D shape is (N, 1), broadcast to (N, 3)
+        filter_square = torch.square(self.filter_3D)  # (N, 1)
+        scales_after_square = scales_square + filter_square  # (N, 3) + (N, 1) -> (N, 3)
+        det2 = scales_after_square[:, 0] * scales_after_square[:, 1] * scales_after_square[:, 2]
+        
+        coef = torch.sqrt(torch.clamp(det1 / det2, min=0.0, max=1.0))
+        return opacity * coef.unsqueeze(-1)
 
     def get_covariance(self, scaling_modifier = 1):
         return self.covariance_activation(self.get_scaling, scaling_modifier, self._rotation)
@@ -316,12 +326,16 @@ class GaussianModel:
         scales = self.get_scaling
         
         scales_square = torch.square(scales)
-        det1 = scales_square.prod(dim=1)
+        # Use manual multiplication instead of prod to avoid JIT compilation issues
+        det1 = scales_square[:, 0] * scales_square[:, 1] * scales_square[:, 2]
         
-        scales_after_square = scales_square + torch.square(self.filter_3D) 
-        det2 = scales_after_square.prod(dim=1) 
-        coef = torch.sqrt(det1 / det2)
-        opacities_new = opacities_new / coef[..., None]
+        # filter_3D shape is (N, 1), broadcast to (N, 3)
+        filter_square = torch.square(self.filter_3D)  # (N, 1)
+        scales_after_square = scales_square + filter_square  # (N, 3) + (N, 1) -> (N, 3)
+        det2 = scales_after_square[:, 0] * scales_after_square[:, 1] * scales_after_square[:, 2]
+        
+        coef = torch.sqrt(torch.clamp(det1 / det2, min=0.0, max=1.0))
+        opacities_new = opacities_new / coef.unsqueeze(-1)
         opacities_new = inverse_sigmoid(opacities_new)
 
         optimizable_tensors = self.replace_tensor_to_optimizer(opacities_new, "opacity")
